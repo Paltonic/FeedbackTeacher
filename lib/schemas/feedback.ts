@@ -6,6 +6,9 @@ const scaleSchema = z.enum(["1", "2", "3", "4"], {
 });
 
 export const feedbackSchema = z.object({
+  // Versi form: "primary" (SD 4–6) atau "secondary" (SMP/SMA)
+  formVersion: z.enum(["primary", "secondary"]),
+
   // Bagian 1
   name: z.string().min(1, "Name is required"),
   class: z.string().min(1, "Class is required"),
