@@ -8,23 +8,21 @@ import { submitFeedback } from "@/app/actions/submitFeedback";
 import SearchableSelect from "./SearchableSelect";
 import { getMasterOptions } from "@/app/actions/getMasterOptions";
 import { getRatedTeachers } from "@/app/actions/getRatedTeachers";
+import { teachersForClass } from "@/lib/class-teachers";
 import type { MasterData } from "@/lib/master-types";
+import { FORM_COPY, type FormVersion, type FormCopy } from "@/lib/questions";
 
 type Step = "personal" | "professional" | "pedagogical" | "social" | "review";
 
-const STEPS: { key: Step; label: string }[] = [
-  { key: "personal", label: "Personal Info" },
-  { key: "professional", label: "Professional" },
-  { key: "pedagogical", label: "Pedagogical" },
-  { key: "social", label: "Social" },
-  { key: "review", label: "Review" },
+const VERSION_CARDS: { version: FormVersion; emoji: string; name: string; grades: string }[] = [
+  { version: "primary", emoji: "🎒", name: "Primary", grades: "Grade 4 – 6" },
+  { version: "secondary", emoji: "🎓", name: "Secondary", grades: "SMP – SMA" },
 ];
 
-const RATING_OPTIONS = [
-  { value: "1", label: "1 - Never" },
-  { value: "2", label: "2 - Rarely" },
-  { value: "3", label: "3 - Often" },
-  { value: "4", label: "4 - Always" },
+const stepsFor = (copy: FormCopy): { key: Step; label: string }[] => [
+  { key: "personal", label: copy.personalStepLabel },
+  ...copy.categories.map((c) => ({ key: c.key as Step, label: c.stepLabel })),
+  { key: "review", label: copy.reviewStepLabel },
 ];
 
 export default function FeedbackForm() {
@@ -35,6 +33,8 @@ export default function FeedbackForm() {
   const [ratedTeachers, setRatedTeachers] = useState<string[]>([]);
   const [ratedLoading, setRatedLoading] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  // Start screen: the student picks Primary or Secondary before seeing any question
+  const [versionChosen, setVersionChosen] = useState(false);
 
   useEffect(() => {
     getMasterOptions()
@@ -42,14 +42,16 @@ export default function FeedbackForm() {
       .catch(() => setMasterError(true));
   }, []);
 
-  const RATING_DEFAULTS = {
-    professional1: "1", professional2: "1", professional3: "1",
-    professional4: "1", professional5: "1", professional6: "1",
-    pedagogical1: "1", pedagogical2: "1", pedagogical3: "1",
-    pedagogical4: "1", pedagogical5: "1", pedagogical6: "1",
-    social1: "1", social2: "1", social3: "1", social4: "1",
-    social5: "1", social6: "1", social7: "1",
-  } as const;
+  // Ratings start EMPTY: students must pick every answer themselves
+  const EMPTY_FORM: Partial<FeedbackFormData> = {
+    formVersion: "secondary",
+    name: "",
+    class: "",
+    teacherName: "",
+    professionalSuggestion: "",
+    pedagogicalSuggestion: "",
+    socialSuggestion: "",
+  };
 
   const {
     register,
@@ -64,8 +66,13 @@ export default function FeedbackForm() {
   } = useForm<FeedbackFormData>({
     resolver: zodResolver(feedbackSchema),
     mode: "onTouched",
-    defaultValues: RATING_DEFAULTS,
+    defaultValues: EMPTY_FORM,
   });
+
+  // Which version of the questions to show (Primary = SD 4–6, Secondary = SMP/SMA)
+  const formVersion: FormVersion = watch("formVersion") ?? "secondary";
+  const copy = FORM_COPY[formVersion];
+  const STEPS = stepsFor(copy);
 
   // Name list: all students, or only the chosen class's students if a class is picked
   const selectedClass = watch("class");
@@ -99,18 +106,25 @@ export default function FeedbackForm() {
     };
   }, [selectedName, selectedClass]);
 
-  const availableTeachers = useMemo(
-    () => (master?.teachers ?? []).filter((t) => !isRated(t)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [master, ratedTeachers]
+  // Only teachers who teach the chosen class (lib/class-teachers.ts), minus the ones already rated
+  const classTeachers = useMemo(
+    () => teachersForClass(selectedClass).filter((t) => (master?.teachers ?? []).some((m) => sameName(m, t))),
+    [master, selectedClass]
   );
-  const allTeachersRated = !!master && !!selectedName && !ratedLoading && availableTeachers.length === 0;
-
-  // If the chosen teacher turns out to be already rated, clear it
-  useEffect(() => {
-    if (selectedTeacher && isRated(selectedTeacher)) setValue("teacherName", "");
+  const availableTeachers = useMemo(
+    () => classTeachers.filter((t) => !isRated(t)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ratedTeachers, selectedTeacher]);
+    [classTeachers, ratedTeachers]
+  );
+  const allTeachersRated =
+    !!master && !!selectedName && !!selectedClass && !ratedLoading && classTeachers.length > 0 && availableTeachers.length === 0;
+
+  // If the chosen teacher is already rated or doesn't teach this class, clear it
+  useEffect(() => {
+    if (selectedTeacher && (isRated(selectedTeacher) || !classTeachers.some((t) => sameName(t, selectedTeacher))))
+      setValue("teacherName", "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ratedTeachers, selectedTeacher, classTeachers]);
 
   const loadingPlaceholder = masterError ? "Failed to load list — please refresh" : "Loading…";
 
@@ -160,13 +174,19 @@ export default function FeedbackForm() {
 
   // Same student, next teacher: keep name + class, clear the rest
   const rateAnotherTeacher = () => {
-    reset({ ...RATING_DEFAULTS, name: getValues("name"), class: getValues("class"), teacherName: "" });
+    reset({ ...EMPTY_FORM, formVersion: getValues("formVersion"), name: getValues("name"), class: getValues("class") });
     setSubmitted(false);
     setSubmitMessage(null);
     setCurrentStep("personal");
   };
 
   const currentStepIndex = STEPS.findIndex((s) => s.key === currentStep);
+
+  const chooseVersion = (v: FormVersion) => {
+    setValue("formVersion", v);
+    setCurrentStep("personal");
+    setVersionChosen(true);
+  };
 
   return (
     <div className="nakamura-form-container">
@@ -423,12 +443,124 @@ export default function FeedbackForm() {
           color: #166534;
           border: 1px solid #bbf7d0;
         }
+        /* Start screen */
+        .chooser { text-align: center; padding: 1rem 0 0.5rem; }
+        .chooser-title { font-size: 1.9rem; font-weight: 800; color: #0a72b5; margin: 0 0 0.4rem; }
+        .chooser-subtitle { color: #64748b; margin: 0 0 2rem; font-size: 1.05rem; }
+        .chooser-grid {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+          gap: 1.5rem;
+        }
+        .chooser-card {
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          gap: 0.5rem;
+          padding: 2.25rem 1.5rem;
+          border: 3px solid transparent;
+          border-radius: 20px;
+          cursor: pointer;
+          font-family: inherit;
+          color: #ffffff;
+          box-shadow: 0 8px 0 rgba(0, 0, 0, 0.15), 0 14px 24px rgba(10, 114, 181, 0.18);
+          transition: transform 0.15s ease, box-shadow 0.15s ease;
+        }
+        .chooser-primary { background: linear-gradient(160deg, #fbbf24, #f97316); }
+        .chooser-secondary { background: linear-gradient(160deg, #38bdf8, #0a72b5); }
+        .chooser-card:hover, .chooser-card:focus-visible {
+          transform: translateY(-6px) scale(1.03);
+          border-color: #ffffff;
+          outline: none;
+        }
+        .chooser-card:active {
+          transform: translateY(4px);
+          box-shadow: 0 2px 0 rgba(0, 0, 0, 0.15), 0 6px 12px rgba(10, 114, 181, 0.18);
+        }
+        .chooser-emoji { font-size: 4rem; line-height: 1; }
+        .chooser-name { font-size: 1.7rem; font-weight: 800; letter-spacing: 0.02em; }
+        .chooser-grades { font-size: 1.05rem; opacity: 0.95; }
+        .chooser-go {
+          margin-top: 0.75rem;
+          padding: 0.45rem 1.2rem;
+          background: rgba(255, 255, 255, 0.25);
+          border-radius: 999px;
+          font-weight: 700;
+        }
+
+        /* Bar above the stepper once a version is chosen */
+        .version-bar {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 0.75rem;
+          margin-bottom: 1.25rem;
+        }
+        .version-badge {
+          padding: 0.35rem 0.9rem;
+          border-radius: 999px;
+          font-weight: 700;
+          font-size: 0.9rem;
+          color: #ffffff;
+        }
+        .badge-primary { background: #f97316; }
+        .badge-secondary { background: #0a72b5; }
+        .version-change {
+          background: none;
+          border: none;
+          color: #0a72b5;
+          font-weight: 600;
+          cursor: pointer;
+          font-size: 0.9rem;
+        }
+        .version-change:hover { text-decoration: underline; }
+        .form-intro {
+          margin: -0.5rem 0 1.5rem;
+          padding: 0.9rem 1.1rem;
+          background-color: #eff6ff;
+          border-radius: 8px;
+          color: #0a72b5;
+          font-size: 1.05rem;
+        }
         .alert-error {
           background-color: #fee2e2;
           color: #991b1b;
           border: 1px solid #fecaca;
         }
       `}</style>
+      {!versionChosen ? (
+        /* ---------- Start screen: two big boxes ---------- */
+        <div className="chooser">
+          <h2 className="chooser-title">Who are you?</h2>
+          <p className="chooser-subtitle">Choose your school level to start.</p>
+          <div className="chooser-grid">
+            {VERSION_CARDS.map((card) => (
+              <button
+                key={card.version}
+                type="button"
+                className={`chooser-card chooser-${card.version}`}
+                onClick={() => chooseVersion(card.version)}
+              >
+                <span className="chooser-emoji" aria-hidden="true">{card.emoji}</span>
+                <span className="chooser-name">{card.name}</span>
+                <span className="chooser-grades">{card.grades}</span>
+                <span className="chooser-go">Start ▶</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : (
+      <>
+      <div className="version-bar">
+        <span className={`version-badge badge-${formVersion}`}>{copy.versionLabel}</span>
+        {!submitted && currentStep === "personal" && (
+          <button type="button" className="version-change" onClick={() => setVersionChosen(false)}>
+            ↺ Change
+          </button>
+        )}
+      </div>
+      {copy.intro && <p className="form-intro">{copy.intro}</p>}
+
       {/* Stepper */}
       <div className="stepper">
         {STEPS.map((step, index) => {
@@ -520,21 +652,28 @@ export default function FeedbackForm() {
                     value={field.value ?? ""}
                     onChange={field.onChange}
                     onBlur={field.onBlur}
-                    disabled={!master || ratedLoading || allTeachersRated}
+                    disabled={!master || !selectedClass || ratedLoading || allTeachersRated}
                     disabledPlaceholder={
                       !master
                         ? loadingPlaceholder
-                        : ratedLoading
-                          ? "Checking…"
-                          : "You have rated all teachers 🎉"
+                        : !selectedClass
+                          ? "Choose your name first"
+                          : ratedLoading
+                            ? "Checking…"
+                            : "You have rated all your teachers 🎉"
                     }
-                    placeholder="Type to search teacher name"
+                    placeholder="Type to search your teacher's name"
                     emptyText="Teacher not found"
                     invalid={!!errors.teacherName}
                   />
                 )}
               />
               {errors.teacherName && <p className="error-text">{errors.teacherName.message}</p>}
+              {selectedClass && classTeachers.length > 0 && (
+                <p className="rated-note">
+                  Only teachers who teach {selectedClass} are shown ({classTeachers.length} teachers).
+                </p>
+              )}
               {ratedTeachers.length > 0 && (
                 <p className="rated-note">
                   ✓ Already submitted for: <b>{ratedTeachers.join(", ")}</b> — each teacher can be rated only once.
@@ -544,75 +683,45 @@ export default function FeedbackForm() {
           </section>
         )}
 
-        {/* Step 2: Professional Competence */}
-        {currentStep === "professional" && (
-          <section>
-            <h2 className="section-title">Professional Competence</h2>
-            <p className="section-subtitle">Rating scale: 1 = Never, 2 = Rarely, 3 = Often, 4 = Always</p>
-            
-            <RatingQuestion question="The teacher has a strong command of the subject and answers students' questions accurately." name="professional1" control={control} error={errors.professional1} />
-            <RatingQuestion question="The teacher connects the lesson to real-life examples." name="professional2" control={control} error={errors.professional2} />
-            <RatingQuestion question="The teacher uses learning media (books, videos, slides, apps, etc.) to support the lesson." name="professional3" control={control} error={errors.professional3} />
-            <RatingQuestion question="The teacher shares recent or relevant information that broadens students' knowledge." name="professional4" control={control} error={errors.professional4} />
-            <RatingQuestion question="The teacher shows enthusiasm and passion when teaching this subject." name="professional5" control={control} error={errors.professional5} />
-            <RatingQuestion question="The way the teacher explains makes me curious and excited to learn more." name="professional6" control={control} error={errors.professional6} />
-            
-            <div className="form-group">
-              <label className="form-label">Any other suggestions related to your teacher's mastery of the subject?</label>
-              <textarea {...register("professionalSuggestion")} className="form-textarea" placeholder="Optional feedback" />
-            </div>
-          </section>
-        )}
+        {/* Steps 2–4: one step per category, texts come from lib/questions.ts */}
+        {copy.categories.map(
+          (cat) =>
+            currentStep === cat.key && (
+              <section key={cat.key}>
+                <h2 className="section-title">{cat.title}</h2>
+                <p className="section-subtitle">{copy.scaleHint}</p>
 
-        {/* Step 3: Pedagogical Competence */}
-        {currentStep === "pedagogical" && (
-          <section>
-            <h2 className="section-title">Pedagogical Competence</h2>
-            <p className="section-subtitle">Rating scale: 1 = Never, 2 = Rarely, 3 = Often, 4 = Always</p>
+                {cat.questions.map((q) => (
+                  <RatingQuestion
+                    key={q.id}
+                    question={q.text}
+                    name={q.id as keyof FeedbackFormData}
+                    control={control}
+                    options={copy.ratingOptions}
+                    error={errors[q.id as keyof FeedbackFormData]}
+                  />
+                ))}
 
-            <RatingQuestion question="The teacher uses a variety of teaching methods so lessons are not boring." name="pedagogical1" control={control} error={errors.pedagogical1} />
-            <RatingQuestion question="The teacher gives students opportunities to ask questions, share opinions, and discuss." name="pedagogical2" control={control} error={errors.pedagogical2} />
-            <RatingQuestion question="The teacher gives fair assessments that match the material and returns them with feedback." name="pedagogical3" control={control} error={errors.pedagogical3} />
-            <RatingQuestion question="The teacher helps and pays attention to students who have difficulty learning." name="pedagogical4" control={control} error={errors.pedagogical4} />
-            <RatingQuestion question="Learning activities in this class are fun and engaging." name="pedagogical5" control={control} error={errors.pedagogical5} />
-            <RatingQuestion question="I feel happy and motivated to attend this teacher's class." name="pedagogical6" control={control} error={errors.pedagogical6} />
-            
-            <div className="form-group">
-              <label className="form-label">Any other suggestions related to how your teacher teaches, gives assignments, or provides feedback?</label>
-              <textarea {...register("pedagogicalSuggestion")} className="form-textarea" placeholder="Optional feedback" />
-            </div>
-          </section>
-        )}
-
-        {/* Step 4: Social Competence */}
-        {currentStep === "social" && (
-          <section>
-            <h2 className="section-title">Social Competence</h2>
-            <p className="section-subtitle">Rating scale: 1 = Never, 2 = Rarely, 3 = Often, 4 = Always</p>
-
-            <RatingQuestion question="The teacher is friendly, polite, and respectful to all students without discrimination." name="social1" control={control} error={errors.social1} />
-            <RatingQuestion question="The teacher communicates using polite and easy-to-understand language." name="social2" control={control} error={errors.social2} />
-            <RatingQuestion question="The teacher creates a comfortable, safe, and supportive classroom atmosphere." name="social3" control={control} error={errors.social3} />
-            <RatingQuestion question="The teacher cooperates and interacts well with students and other school members." name="social4" control={control} error={errors.social4} />
-            <RatingQuestion question="The teacher uses humor and a warm manner that makes the classroom atmosphere cheerful." name="social5" control={control} error={errors.social5} />
-            <RatingQuestion question="The teacher handles conflicts or misbehavior fairly, calmly, and without humiliating students." name="social6" control={control} error={errors.social6} />
-            <RatingQuestion question="The teacher encourages respect, teamwork, and tolerance among students." name="social7" control={control} error={errors.social7} />
-            
-            <div className="form-group">
-              <label className="form-label">Any other suggestions related to how your teacher communicates and interacts with students?</label>
-              <textarea {...register("socialSuggestion")} className="form-textarea" placeholder="Optional feedback" />
-            </div>
-          </section>
+                <div className="form-group">
+                  <label className="form-label">{cat.suggestion.label}</label>
+                  <textarea
+                    {...register(`${cat.key}Suggestion` as keyof FeedbackFormData)}
+                    className="form-textarea"
+                    placeholder={cat.suggestion.placeholder}
+                  />
+                </div>
+              </section>
+            )
         )}
 
         {/* Step 5: Review & Submit */}
         {currentStep === "review" && (
           <section>
-            <h2 className="section-title">Review Your Feedback</h2>
+            <h2 className="section-title">{copy.reviewTitle}</h2>
             <p className="section-subtitle">Please make sure all your answers are correct before submitting.</p>
             <div style={{ padding: '1.5rem', backgroundColor: '#f8fafc', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
               <p style={{ color: '#64748b', margin: 0 }}>
-                You have completed all sections. Click "Submit Feedback" to send your responses.
+                {copy.reviewText}
               </p>
             </div>
           </section>
@@ -635,7 +744,7 @@ export default function FeedbackForm() {
                 Rate Another Teacher
               </button>
             ) : (
-              <span className="all-done">All teachers rated — thank you! 🎉</span>
+              <span className="all-done">All your teachers rated — thank you! 🎉</span>
             )
           ) : currentStep !== "review" ? (
             <button
@@ -648,7 +757,7 @@ export default function FeedbackForm() {
             </button>
           ) : (
             <button type="submit" disabled={isSubmitting} className="btn btn-submit">
-              {isSubmitting ? "Submitting..." : "Submit Feedback"}
+              {isSubmitting ? copy.submittingText : copy.submitText}
             </button>
           )}
         </div>
@@ -660,12 +769,14 @@ export default function FeedbackForm() {
           </div>
         )}
       </form>
+      </>
+      )}
     </div>
   );
 }
 
 // Helper Component for Rating Questions
-function RatingQuestion({ question, name, control, error }: { question: string; name: keyof FeedbackFormData; control: any; error?: any; }) {
+function RatingQuestion({ question, name, control, options, error }: { question: string; name: keyof FeedbackFormData; control: any; options: FormCopy["ratingOptions"]; error?: any; }) {
   return (
     <div className="question-block">
       <p className="question-text">{question}</p>
@@ -674,7 +785,7 @@ function RatingQuestion({ question, name, control, error }: { question: string; 
         control={control}
         render={({ field }) => (
           <div className="radio-group">
-            {RATING_OPTIONS.map((opt) => (
+            {options.map((opt) => (
               <label key={opt.value} className="radio-label">
                 <input
                   type="radio"

@@ -1,6 +1,7 @@
 import { FieldValue } from "firebase-admin/firestore";
 import { db } from "@/lib/firebase-admin";
 import { normalizeMaster, type MasterData } from "@/lib/master-types";
+import { teachesClass } from "@/lib/class-teachers";
 
 /**
  * Class / teacher / student lists — SERVER ONLY.
@@ -21,7 +22,10 @@ export async function saveMasterData(data: MasterData): Promise<MasterData> {
   return clean;
 }
 
-/** Server-side check that the submitted class/student/teacher really exist. */
+/**
+ * Server-side check that the submitted class/student/teacher really exist,
+ * and that the teacher actually teaches the student's class.
+ */
 export function isKnownSelection(
   master: MasterData,
   sel: { class: string; name: string; teacherName: string }
@@ -29,6 +33,7 @@ export function isKnownSelection(
   return (
     master.classes.includes(sel.class) &&
     master.teachers.includes(sel.teacherName) &&
+    teachesClass(sel.class, sel.teacherName) &&
     master.students.some((s) => s.class === sel.class && s.name === sel.name)
   );
 }
