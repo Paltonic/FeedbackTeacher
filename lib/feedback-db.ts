@@ -158,6 +158,23 @@ export async function readFeedback(): Promise<Feedback[]> {
   return snap.docs.map(fromDoc);
 }
 
+/**
+ * Who rated whom — name, class, teacher and time only (no answers).
+ * Used by the data check on /results/check.
+ */
+export async function readResponseIdentities(): Promise<
+  { id: string; name: string; class: string; teacherName: string; createdAt: string | null }[]
+> {
+  const snap = await db().collection(COLLECTION).select("name", "class", "teacherName", "createdAt").get();
+  return snap.docs.map((d) => ({
+    id: d.id,
+    name: str(d.get("name")),
+    class: str(d.get("class")),
+    teacherName: str(d.get("teacherName")),
+    createdAt: toIso(d.get("createdAt")),
+  }));
+}
+
 export async function getFeedbackById(id: string): Promise<Feedback | null> {
   const snap = await db().collection(COLLECTION).doc(id).get();
   return snap.exists ? fromDoc(snap) : null;

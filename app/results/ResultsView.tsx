@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import SearchableSelect from "@/app/components/SearchableSelect";
 import LockResultsButton from "./LockResultsButton";
 import {
@@ -85,6 +86,9 @@ export default function ResultsView() {
       {/* Toolbar — Print is always visible, enabled once results are shown */}
       <div className="rv-toolbar no-print">
         <LockResultsButton />
+        <Link href="/results/check" className="rv-lock-btn" style={{ textDecoration: "none" }}>
+          🔎 Cek Data Murid–Guru
+        </Link>
         <button
           type="button"
           className="rv-print-btn"
