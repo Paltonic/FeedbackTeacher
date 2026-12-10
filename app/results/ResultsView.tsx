@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { isStaleDeployError, reloadForNewDeploy } from "@/lib/stale-deploy";
 import SearchableSelect from "@/app/components/SearchableSelect";
 import LockResultsButton from "./LockResultsButton";
 import {
@@ -42,7 +43,10 @@ export default function ResultsView() {
   useEffect(() => {
     getResultsTeachers()
       .then(setTeachers)
-      .catch(() => setError("Failed to load teachers. Please refresh the page."));
+      .catch((err) => {
+        if (isStaleDeployError(err) && reloadForNewDeploy()) return;
+        setError("Failed to load teachers. Please refresh the page.");
+      });
   }, []);
 
   useEffect(() => {
@@ -55,7 +59,10 @@ export default function ResultsView() {
     setError(null);
     getTeacherResults(teacher)
       .then((r) => !cancelled && setResults(r))
-      .catch(() => !cancelled && setError("Failed to load results. Your access may have expired — please unlock again."))
+      .catch((err) => {
+        if (isStaleDeployError(err) && reloadForNewDeploy()) return;
+        if (!cancelled) setError("Failed to load results. Your access may have expired — please unlock again.");
+      })
       .finally(() => !cancelled && setLoading(false));
     return () => {
       cancelled = true;

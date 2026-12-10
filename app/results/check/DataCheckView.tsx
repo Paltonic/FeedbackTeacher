@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { getDataCheck } from "@/app/actions/getDataCheck";
 import type { DataCheckReport, TeacherCheck, TeacherStatus } from "@/lib/data-check";
+import { isStaleDeployError, reloadForNewDeploy } from "@/lib/stale-deploy";
 import { S2_SCI_ONLY_TEACHERS, S2_SOC_ONLY_TEACHERS } from "@/lib/s2-tracks";
 
 type Tab = "problems" | "teachers" | "classes";
@@ -36,7 +37,10 @@ export default function DataCheckView() {
         setReport(r);
         if (r.problems.length === 0) setTab((t) => (t === "problems" ? "teachers" : t));
       })
-      .catch(() => setError("Gagal memuat data. Akses mungkin sudah habis — buka kunci lagi dari halaman form."))
+      .catch((err) => {
+        if (isStaleDeployError(err) && reloadForNewDeploy()) return;
+        setError("Gagal memuat data. Akses mungkin sudah habis — buka kunci lagi dari halaman form.");
+      })
       .finally(() => setLoading(false));
   }, []);
 

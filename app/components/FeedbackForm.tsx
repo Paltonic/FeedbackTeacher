@@ -11,6 +11,10 @@ import { getRatedTeachers } from "@/app/actions/getRatedTeachers";
 import { teachersForClass } from "@/lib/class-teachers";
 import type { MasterData } from "@/lib/master-types";
 import { FORM_COPY, type FormVersion, type FormCopy } from "@/lib/questions";
+import { isStaleDeployError, reloadForNewDeploy } from "@/lib/stale-deploy";
+
+// Answers are parked here while the page reloads to a new deploy, then restored.
+const DRAFT_KEY = "feedback-draft";
 
 type Step = "personal" | "professional" | "pedagogical" | "social" | "review";
 
@@ -39,7 +43,10 @@ export default function FeedbackForm() {
   useEffect(() => {
     getMasterOptions()
       .then(setMaster)
-      .catch(() => setMasterError(true));
+      .catch((err) => {
+        if (isStaleDeployError(err) && reloadForNewDeploy()) return;
+        setMasterError(true);
+      });
   }, []);
 
   // Ratings start EMPTY: students must pick every answer themselves
@@ -68,6 +75,33 @@ export default function FeedbackForm() {
     mode: "onTouched",
     defaultValues: EMPTY_FORM,
   });
+
+  // Restore answers saved just before a reload to a new deploy
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem(DRAFT_KEY);
+      if (!raw) return;
+      sessionStorage.removeItem(DRAFT_KEY);
+      const draft = JSON.parse(raw) as { values: FeedbackFormData; step: Step; message?: string };
+      reset(draft.values);
+      setVersionChosen(true);
+      setCurrentStep(draft.step);
+      if (draft.message) setSubmitMessage(draft.message);
+    } catch {
+      // no draft / storage blocked — start fresh
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** This tab runs an old deploy: park the answers, reload, restore them. Returns false if it could not reload. */
+  const reloadKeepingAnswers = (message?: string): boolean => {
+    try {
+      sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ values: getValues(), step: currentStep, message }));
+    } catch {
+      // storage blocked — reload anyway
+    }
+    return reloadForNewDeploy();
+  };
 
   // Which version of the questions to show (Primary = SD 4–6, Secondary = SMP/SMA)
   const formVersion: FormVersion = watch("formVersion") ?? "secondary";
@@ -100,6 +134,10 @@ export default function FeedbackForm() {
     setRatedLoading(true);
     getRatedTeachers(selectedName, selectedClass)
       .then((list) => !cancelled && setRatedTeachers(list))
+      .catch((err) => {
+        if (isStaleDeployError(err) && reloadKeepingAnswers()) return;
+        if (!cancelled) setRatedTeachers([]); // the server still blocks duplicates on submit
+      })
       .finally(() => !cancelled && setRatedLoading(false));
     return () => {
       cancelled = true;
@@ -121,10 +159,11 @@ export default function FeedbackForm() {
 
   // If the chosen teacher is already rated or doesn't teach this class, clear it
   useEffect(() => {
+    if (!master) return; // lists not loaded yet (e.g. right after restoring a draft)
     if (selectedTeacher && (isRated(selectedTeacher) || !classTeachers.some((t) => sameName(t, selectedTeacher))))
       setValue("teacherName", "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ratedTeachers, selectedTeacher, classTeachers]);
+  }, [master, ratedTeachers, selectedTeacher, classTeachers]);
 
   const loadingPlaceholder = masterError ? "Failed to load list — please refresh" : "Loading…";
 
@@ -158,7 +197,24 @@ export default function FeedbackForm() {
 
   const onSubmit = async (data: FeedbackFormData) => {
     setSubmitMessage(null);
-    const result = await submitFeedback(data);
+    let result: Awaited<ReturnType<typeof submitFeedback>>;
+    try {
+      result = await submitFeedback(data);
+    } catch (err) {
+      if (isStaleDeployError(err)) {
+        const reloading = reloadKeepingAnswers(
+          "ℹ️ The website was just updated, so the page reloaded. Your answers are still here — please press Submit again."
+        );
+        setSubmitMessage(
+          reloading
+            ? "⏳ The website was just updated. Reloading… your answers will be kept."
+            : "❌ The website was just updated. Please refresh the page (your answers may need to be filled in again)."
+        );
+        return;
+      }
+      setSubmitMessage("❌ Connection problem — your feedback was NOT sent. Please check your internet and press Submit again.");
+      return;
+    }
     if (result.success) {
       setRatedTeachers((list) => [...list, data.teacherName]);
       setSubmitted(true);
